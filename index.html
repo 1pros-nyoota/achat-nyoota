@@ -100,6 +100,7 @@ main{max-width:1366px;margin:0 auto;padding:4px 16px 90px}
 <main id="ae_appli" class="v139-large" style="display:none"></main>
 <div id="ae_pied" style="display:none"><span id="ae_qui"></span><button type="button" id="ae_sortir">se déconnecter</button></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<script>window.NYOOTA_REGLAGES=Object.freeze({projet:'https://imyxytxlrglxwvpzbtyi.supabase.co',cle:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlteXh5dHhscmdseHd2cHpidHlpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQwNDg2ODYsImV4cCI6MjEwOTYyNDY4Nn0.gUHC4JuG3AdJxqRJez_SAslOnTEptPDM5UXrROGIbSA'});</script>
 <script>
 /*AE-SOCLE-DEBUT*/
 /* =========================================================================
@@ -107,14 +108,17 @@ main{max-width:1366px;margin:0 auto;padding:4px 16px 90px}
    Maquette v1 validée par Amine le 16/11 (« a oui construit maintenent »).
    Ce socle remplace ce que le module Achat V139 prenait dans le Pilotage : le pont vers la base (NegoPont),
    esc, $, toast, et la connexion. Connexion : un nom et un mot de passe par personne, créés par Amine dans
-   Supabase Auth (nom@equipe.nyoota.fr). La base décide de l'accès à chaque appel (liste nego.equipe_acces,
+   Supabase Auth (v1.4 : compte retrouvé par la base, jamais fabriqué à partir du nom). La base décide de l'accès à chaque appel (liste nego.equipe_acces,
    migration v2_42) et écrit elle-même le journal. Aucun e-mail n'est jamais envoyé. Aucune autre clé que la
    clé PUBLIQUE du projet n'est dans ce fichier.
    ========================================================================= */
-const AE_VERSION='Achat équipe v1.2 · 16/11/2026';
-const AE_URL='https://imyxytxlrglxwvpzbtyi.supabase.co';
-const AE_CLE='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlteXh5dHhscmdseHd2cHpidHlpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQwNDg2ODYsImV4cCI6MjEwOTYyNDY4Nn0.gUHC4JuG3AdJxqRJez_SAslOnTEptPDM5UXrROGIbSA';
-const AE_DOMAINE='@equipe.nyoota.fr';
+const AE_VERSION='Achat équipe v1.4 · 02/12/2026';
+/* v1.4 (socle identité, 02/12/2026) : l'adresse du projet et la clé PUBLIQUE se lisent dans le bloc de réglages de la page
+   (window.NYOOTA_REGLAGES, en tête du fichier), plus dans le code. Aucun identifiant de connexion n'est fabriqué ici :
+   le mot de passe part vers la fonction equipe-entree avec le nom de la personne, et la base retrouve son compte. */
+const AE_R=(typeof window!=='undefined'&&window.NYOOTA_REGLAGES)||{};
+const AE_URL=String(AE_R.projet||'').replace(/\/+$/,'');
+const AE_CLE=String(AE_R.cle||'');
 const CLE='nyoota_achat_equipe';
 let LECTURE_KO=false;
 let VUE='achat';
@@ -163,9 +167,15 @@ var NegoPont=(function(){
   const av=lireLS(CLE_SESSION)||{};
   ecrireLS(CLE_SESSION,Object.assign({nom:av.nom||'',depuis:av.depuis||Date.now()},extra||{},{access_token:d.access_token,refresh_token:d.refresh_token,expire:d.expires_at?d.expires_at*1000:Date.now()+3600e3}))}
  function connecter(nom,mdp){
-  return appeler('/auth/v1/token?grant_type=password',{methode:'POST',anonyme:true,corps:{email:nom+AE_DOMAINE,password:String(mdp||'')}})
-   .then(r=>{garder(r.donnees,{nom:nom,depuis:Date.now()});return qui()},
-    e=>{const d=e.detail||{};if(d.statut===400||d.code==='invalid_credentials'||/invalid login/i.test(e.message))throw erreur('Nom ou mot de passe incorrect.',{code:'AE_IDENT'});throw e})}
+  /* v1.4 : par le serveur (equipe-entree, action « mot_de_passe ») ; le mot de passe n'est gardé nulle part */
+  return enLigneAnonyme('equipe-entree',{action:'mot_de_passe',nom:nom,mot_de_passe:String(mdp||'')})
+   .then(d=>{if(!d||d.ok!==true||!d.session||!d.session.access_token){
+      if(d&&d.raison==='trop')throw erreur('Trop d\'essais : attendez un quart d\'heure avant de réessayer.',{code:'AE_TROP'});
+      throw erreur('Nom ou mot de passe incorrect.',{code:'AE_IDENT'})}
+     garder(d.session,{nom:nom,personne:d.personne||null,depuis:Date.now()});return qui()},
+    e=>{const d=e.detail||{};
+     if(d.statut===403)throw erreur('Cette page n\'est pas encore ouverte à la connexion : prévenez le gérant.',{code:'AE_PAGE'});
+     if(d.statut===400||d.statut===401)throw erreur('Nom ou mot de passe incorrect.',{code:'AE_IDENT'});throw e})}
  function rafraichir(){const s=lireLS(CLE_SESSION);if(!s)return Promise.reject(erreur('Vous n\'êtes pas connecté.',{code:'AE_SESSION'}));
   if(s.expire-Date.now()>120e3)return Promise.resolve(s);
   return appeler('/auth/v1/token?grant_type=refresh_token',{methode:'POST',anonyme:true,corps:{refresh_token:s.refresh_token}})
@@ -185,7 +195,7 @@ var NegoPont=(function(){
  function qui(){const s=lireLS(CLE_SESSION);if(!s||!s.access_token)return null;
   if(!s.depuis||aeJour(s.depuis)!==aeJour(Date.now())){ecrireLS(CLE_SESSION,null);finJournee(s);return null}
   const j=decoderJwt(s.access_token);
-  return {nom:s.nom||String(j.email||'').replace(AE_DOMAINE,''),depuis:s.depuis||null,expire:s.expire,email:j.email||null}}
+  return {nom:s.nom||'',personne:s.personne||null,depuis:s.depuis||null,expire:s.expire,email:j.email||null}}
  /* la journée est finie : tant que le jeton vaut encore, la base le note (« fin_de_journee »), puis le jeton est rendu.
     Sans réponse, rien ne bloque : la page se ferme quand même (avis webmaster v1.1, point 11). */
  function finJournee(s){const c=reglage();if(!c||!s||!s.access_token||!(s.expire>Date.now()+5e3))return;
@@ -875,7 +885,8 @@ v139Onglet=function(k){if(AE_ONGLETS.indexOf(k)<0||(k==='equipe'&&!aeEst()))k='p
 function aeArticle(){if(V139.sel){const p=v139Trouve(V139.sel);if(p&&aeCorrespond(p))return p}
  const pu=(V139.resume&&V139.resume.par_unite)||[];
  /* avec un filtre, l'encadré prend la 1re ligne qui y correspond */
- for(const u of pu){const U=V139.unites[u.unite];const p=U&&(U.produits||[]).find(aeCorrespond);if(p)return p}
+ /* v1.3 : la 1re ligne qui a un vrai prix à l'unité (pas un prix « vendu par N ») */
+ for(const u of pu){const U=V139.unites[u.unite];const p=U&&((U.produits||[]).find(x=>aeCorrespond(x)&&!aeDesN(x))||(U.produits||[]).find(aeCorrespond));if(p)return p}
  return null}
 function aePwCompteur(){if(V139.prixWeb==='branche'&&V139.prixLimite>0&&V139.prixRestant!=null)
   return 'Prix web : <b>'+Math.max(0,V139.prixLimite-V139.prixRestant)+' / '+V139.prixLimite+'</b> recherches aujourd\'hui, pour tous (équipe et Amine)';
@@ -885,7 +896,7 @@ function aeTTC(p){const L=v139Rel(p),r=L[L.length-1],o=r?v139OffresTri(r)[0]:nul
  return '<tr><td>Sur le site, pour le client</td><td>'+aeF2(+o.prix_ttc+(o.port_ttc!=null&&!isNaN(+o.port_ttc)?+o.port_ttc:0))+' € TTC'+(o.port_ttc==null?', sans le port':' livré')+'</td></tr>'}
 function aeBoiteClient(){const p=aeArticle();if(!p)return '';const m=v139Meilleur(p),k=v139Cle(p);
  return '<div class="ae-client" aria-live="polite"><table class="v139-t ae-ct"><tbody>'
-  +'<tr><td>Article</td><td><b>'+esc(p.fournisseur||p.fournisseur_id||'')+'</b> · '+aeNom(p)+' <span class="v139-s">réf. '+esc(p.ref||'')+'</span><br><span class="v139-s">'+(V139.sel&&v139Cle(p)===V139.sel?'la ligne choisie dans le tableau':aeFiltreMots().length?'la 1re ligne qui correspond à « '+esc(AE_FILTRE.trim())+' »':'la 1re ligne du tableau')+' · cliquez une autre ligne pour changer</span></td></tr>'
+  +'<tr><td>Article</td><td><b>'+esc(p.fournisseur||p.fournisseur_id||'')+'</b> · '+aeNom(p)+' <span class="v139-s">réf. '+esc(p.ref||'')+'</span><br><span class="v139-s">'+(V139.sel&&v139Cle(p)===V139.sel?'la ligne choisie dans le tableau':aeFiltreMots().length?'la 1re ligne qui correspond à « '+esc(AE_FILTRE.trim())+' »':'la ligne en vert du tableau')+' · cliquez une autre ligne pour changer</span></td></tr>'
   +'<tr><td>Prix client le moins cher</td><td>'+v139CaseClient(p)+'</td></tr>'+aeTTC(p)
   +'<tr><td>Écart</td><td>'+v139CaseEcart(p)+'</td></tr>'
   +'<tr><td>Notre meilleur achat</td><td>'+v139CaseMeil(p,m)+'</td></tr></tbody></table>'
@@ -920,12 +931,13 @@ async function aeToutLire(){const g=V139.gen;
  v139RendSorte();if(g===V139.gen)v139RelevesLire(g)}
 /* avec un filtre, le résumé de chaque tableau parle des lignes qui restent affichées, jamais d'une ligne masquée */
 const _aeRecapV139=v139Recap;
-v139Recap=function(u,W,L,U){const M=aeFiltreMots();if(!M.length)return _aeRecapV139(u,W,L,U);
+v139Recap=function(u,W,L,U){const M=aeFiltreMots();if(!M.length)return aeRecapLot(u,W,L,U);
  const Lf=L.filter(aeCorrespond),f='« '+esc(AE_FILTRE.trim())+' »',tout=L.length>=(+U.total||0);
  if(!Lf.length)return 'Aucune ligne lue ne correspond à '+f+(tout?'.':' : « tout lire et filtrer » cherche dans le reste.');
- return 'Parmi les lignes '+(tout?'':'lues ')+'qui correspondent à '+f+' : '+_aeRecapV139(u,W,Lf,tout?{total:Lf.length}:U)
+ return 'Parmi les lignes '+(tout?'':'lues ')+'qui correspondent à '+f+' : '+aeRecapLot(u,W,Lf,tout?{total:Lf.length}:U)
   .replace(/^(Chez .*? seulement, le|Le) prix le plus bas/,m=>m.charAt(0).toLowerCase()+m.slice(1))
-  .replace('C\'est la 1re ligne du tableau.','C\'est la 1re ligne affichée.')};
+  .replace('C\'est la 1re ligne du tableau.','C\'est la 1re ligne affichée.')
+  .replace('C\'est la ligne en vert.','C\'est la 1re ligne affichée qui a un vrai prix à l\'unité.')};
 const _aeRendSorteV139=v139RendSorte;
 v139RendSorte=function(){_aeRendSorteV139();aeFiltreAppliquer();aeLiensLire(v139Charges(),v139RendSorte)};
 
@@ -967,8 +979,28 @@ async function aeLiensLire(L,ensuite){if(AE_LIEN.etat==='absent'||AE_LIEN.cours|
 const _aeLigneV139=v139Ligne;
 /* dans le tableau, toucher la ligne (et le nom) ouvre le détail, comme avant ; le site du fournisseur a son petit lien à côté de la
    référence (avis webmaster v1.2, bloquant 5, recommandation B : au téléphone, toucher le nom ne fait pas sortir de l'outil) */
-v139Ligne=function(p,top){const h=_aeLigneV139(p,top),a='<span class="v139-s">Réf. '+esc(p.ref||'')+'</span>';const i=h.indexOf(a);
- return i<0||!aeLienDe(p)?h:h.slice(0,i+a.length)+' '+aeLienCourt(p)+h.slice(i+a.length)};
+/* v1.3 (19/11, fiabilité point 3) : un prix « par lot ». Le prix de base vaut seulement dès N pièces (le 1er palier a le même prix,
+   et aucun palier ne vaut pour 1 pièce) : ce n'est pas un prix à l'unité. Ex. Outil Parfait, brosse 2012530 : 1,7391 € dès 24 pièces. */
+function aeDesN(p){if(!p||p.prix_reel_ht==null)return 0;const b=+p.prix_reel_ht;
+ /* un seuil en euros de commande (DPE : « 500 € HT de commande ») n'est pas un nombre de pièces : pas de « vendu par » */
+ /* ni un seuil en kilos par commande (Baixens : « 1351-3800 kg (franco quantitatif, kg par commande) ») */
+ if((p.paliers_tarif||[]).some(x=>x&&(/€|eur/i.test(String(x.qte_min_unite||''))||/\bkg\b|par commande|franco/i.test(String(x.libelle||'')))))return 0;
+ const P=[].concat(p.paliers||[],p.paliers_tarif||[]).filter(x=>x&&x.qte_min!=null&&x.qte_min!==''&&!isNaN(+x.qte_min));
+ if(!P.length||P.some(x=>+x.qte_min<=1))return 0;
+ const L=P.filter(x=>{const v=x.prix_reel_ht!=null?+x.prix_reel_ht:+x.prix_ht;return Math.abs(v-b)<=Math.max(1e-4,b*1e-4)});
+ return L.length?Math.min(...L.map(x=>+x.qte_min)):0}
+let AE_TOP_REPORTE=false;   /* le vert passe à la 1re ligne qui a un vrai prix à l'unité */
+v139Ligne=function(p,top){const N=aeDesN(p);
+ if(top){AE_TOP_REPORTE=false;if(N){AE_TOP_REPORTE=true;top=false}}
+ else if(AE_TOP_REPORTE&&!N&&p.prix_reel_ht!=null){top=true;AE_TOP_REPORTE=false}
+ let h=_aeLigneV139(p,top);const a='<span class="v139-s">Réf. '+esc(p.ref||'')+'</span>';const i=h.indexOf(a);
+ if(i>=0)h=h.slice(0,i+a.length)+(aeLienDe(p)?' '+aeLienCourt(p):'')+(N?'<br><span class="v139-p v139-ver">vendu par '+N+' : prix à l\'unité inconnu</span>':'')+h.slice(i+a.length);
+ return h};
+/* le résumé du tableau parle de la ligne en vert, la 1re qui a un vrai prix à l'unité */
+function aeRecapLot(u,W,L,U){if(!L.length||!aeDesN(L[0]))return _aeRecapV139(u,W,L,U);
+ const i=L.findIndex(p=>!aeDesN(p)&&p.prix_reel_ht!=null),N=aeDesN(L[0]);
+ if(i<0)return _aeRecapV139(u,W,L,U)+' <span class="v139-p v139-ver">vendu par '+N+'</span> Ce prix ne vaut que dès '+N+' pièces : le prix à l\'unité n\'est pas connu.';
+ return _aeRecapV139(u,W,[L[i]].concat(L.filter((x,j)=>j!==i)),U).replace('C\'est la 1re ligne du tableau.','C\'est la ligne en vert. Les lignes au-dessus ne valent que par lot (« vendu par '+N+' ») : leur prix à l\'unité n\'est pas connu.')}
 const _aeDetailV139=v139Detail;
 v139Detail=function(p){const h=_aeDetailV139(p),a=' · '+esc(p.designation||'')+'</h3>';const i=h.indexOf(a);
  return i<0||!aeLienDe(p)?h:h.slice(0,i)+' · '+aeNom(p)+'</h3>'+h.slice(i+a.length)};
@@ -1030,7 +1062,8 @@ function aeSansMontant(x){return !x||x.montant_min==null||x.montant_min===''||+x
 /* le prix d'UNE pièce pour la quantité de l'ensemble : au plus petit achat, ou un palier / une promo atteints par cette quantité.
    Seuls les articles vendus à la pièce (une pièce par prix) se comparent ici : le reste est dans « Un produit ». */
 function aePrix(p,q){if(!p||p.prix_unite!=='piece'||(+p.prix_unite_pour||1)!==1||p.prix_unite_a_verifier)return null;
- const c=v139Cands(p).filter(x=>x.k===0
+ const N=aeDesN(p);
+ const c=v139Cands(p).filter(x=>(x.k===0&&!(N&&q<N))
    ||(x.k===1&&x.pal&&x.pal.qte_min!=null&&x.pal.qte_min!==''&&+x.pal.qte_min<=q&&aeEnPieces(x.pal.unite)&&aeSansMontant(x.pal))
    ||(x.k===2&&x.promo&&(+x.promo.qte_min||0)<=q&&aeEnPieces(x.promo.unite)&&aeSansMontant(x.promo)));
  return c.length?c[0]:null}
@@ -1094,15 +1127,19 @@ function aeCalcul(){const P=AE.pieces;if(!P.length)return null;
  const errs=P.filter(x=>AE.types[x.id].err);if(errs.length)return {err:AE.types[errs[0].id].err,id:errs[0].id};
  const gConnue=aeGammeConnue(),gamme=gConnue&&AE.gamme;
  const parF={},tousL=P.map(()=>[]);
- P.forEach((x,i)=>{(AE.types[x.id].produits||[]).forEach(p=>{const c=aePrix(p,x.q);if(!c)return;const f=String(p.fournisseur_id||p.fournisseur||'');
-  const F=parF[f]||(parF[f]={id:f,nom:p.fournisseur||f,cond:v139Cond(p),L:P.map(()=>[]),kits:[]});if(!F.cond)F.cond=v139Cond(p);
+ let lots=0;
+ P.forEach((x,i)=>{(AE.types[x.id].produits||[]).forEach(p=>{const c=aePrix(p,x.q),f=String(p.fournisseur_id||p.fournisseur||'');
+  /* v1.3 : un prix « vendu par N » ne compte que si la quantité de l'ensemble atteint N */
+  if(!c){const N=aeDesN(p);if(N&&x.q<N&&p.prix_unite==='piece'){lots++;const F=parF[f]||(parF[f]={id:f,nom:p.fournisseur||f,cond:v139Cond(p),L:P.map(()=>[]),kits:[],lot:P.map(()=>0)});
+    F.lot=F.lot||P.map(()=>0);F.lot[i]=F.lot[i]?Math.min(F.lot[i],N):N}return}
+  const F=parF[f]||(parF[f]={id:f,nom:p.fournisseur||f,cond:v139Cond(p),L:P.map(()=>[]),kits:[],lot:P.map(()=>0)});if(!F.cond)F.cond=v139Cond(p);
   /* un kit n'est pas un « masque seul » : il va dans sa colonne */
   if(aeEstKit(p,x.id)){F.kits.push({p,c,f});return}
   F.L[i].push({p,c,f});tousL[i].push({p,c,f})})});
  const avecKit=P.some(x=>AE_SORTES_MASQUE.indexOf(+x.id)>=0);
  const lignes=Object.values(parF).map(F=>{const r=aeChoix(F.L,P,gamme);const tot=r.complet?v139R4(r.choix.reduce((s,x,i)=>s+P[i].q*x.c.px,0)):null;
   const pt=r.complet?aePortDe(F.cond,tot):null;
-  const l={nom:F.nom,choix:r.choix,complet:r.complet,compat:r.compat,total:tot,portTxt:pt?pt.txt:'',livre:r.complet?v139R4(tot+(pt.port||0)):null,portInconnu:!!(pt&&pt.port==null),pan:false,gamme};
+  const l={nom:F.nom,choix:r.choix,complet:r.complet,compat:r.compat,total:tot,portTxt:pt?pt.txt:'',livre:r.complet?v139R4(tot+(pt.port||0)):null,portInconnu:!!(pt&&pt.port==null),pan:false,gamme,lot:F.lot};
   l.kit=avecKit?aeKitCase(F,l,P):'';return l});
  /* le panachage : la pièce la moins chère de chaque sorte, chez n'importe quel fournisseur ; un port par fournisseur */
  let pan=null;
@@ -1120,7 +1157,7 @@ function aeCalcul(){const P=AE.pieces;if(!P.length)return null;
  const toutes=comp.concat(pan?[pan]:[]).sort((a,b)=>a.livre-b.livre).concat(inc);
  const autres=P.reduce((s,x)=>s+(AE.types[x.id].autres||0),0);
  const coupes=P.filter(x=>AE.types[x.id].total>AE.types[x.id].lus).map(x=>({nom:x.nom,lus:AE.types[x.id].lus,total:AE.types[x.id].total}));
- return {lignes:toutes,vert,gConnue,gamme,autres,coupes,rien:!lignes.length,avecKit}}
+ return {lignes:toutes,vert,gConnue,gamme,autres,coupes,rien:!lignes.length,avecKit,lots}}
 function aeCasePiece(x,q,pan){if(!x)return '<span class="v139-doux">n\'en vend pas</span>';
  const c=x.c,p=x.p,u=v139E(v139F4(c.px));
  return (pan?'<b>'+esc(p.fournisseur||x.f)+'</b><br>':'')+(q>1?q+' × '+u+'<br>= '+v139E(v139F4(v139R4(q*c.px))):u)
@@ -1140,7 +1177,7 @@ function aeResultat(){const R=aeCalcul();if(!R)return '';
   const pas=!l.complet?(l.compat==='sansgamme'?'<span class="v139-p v139-ctrl">pas de gamme commune</span>':'<span class="v139-p v139-ctrl">ensemble incomplet</span>')
    :l.compat==='ok'?'':(l.pan?'<span class="v139-p v139-ver">compatibilité à vérifier</span>':'<span class="v139-p v139-ver">même fournisseur : à vérifier quand même</span>');
   h+='<tr class="'+(v?'v139-top':'')+(l.pan?' ae-pan':'')+'"><td><div class="v139-v"><b>'+esc(l.nom)+'</b>'+(l.pan?'<br><span class="v139-s">'+esc([...new Set(l.choix.map(x=>x.p.fournisseur||x.f))].join(' + '))+'</span>':'')+(pas?'<br>'+pas:'')+'</div></td>'
-   +l.choix.map((x,i)=>'<td class="v139-n"><div class="v139-v">'+aeCasePiece(x,P[i].q,l.pan)+'</div></td>').join('')
+   +l.choix.map((x,i)=>'<td class="v139-n"><div class="v139-v">'+(!x&&l.lot&&l.lot[i]?'<span class="v139-p v139-ver">vendu par '+l.lot[i]+'</span><br><span class="v139-s">prix à l\'unité inconnu</span>':aeCasePiece(x,P[i].q,l.pan))+'</div></td>').join('')
    +'<td class="v139-n">'+(l.complet?'<b>'+v139E(v139F4(l.total))+'</b>':'<span class="v139-doux">—</span>')+'</td>'
    +'<td><div class="v139-v">'+(l.complet?l.portTxt:'—')+'</div></td>'
    +'<td class="v139-n">'+(l.complet?(v?'<b class="ae-vert">':'<b>')+v139E(v139F4(l.livre))+'</b>'+(l.portInconnu?'<br><span class="v139-s">+ port non renseigné</span>':''):'—')+'</td>'
@@ -1150,6 +1187,7 @@ function aeResultat(){const R=aeCalcul();if(!R)return '';
   +'<p>Un port inconnu compte pour 0 dans le classement, avec « port non renseigné » : le classement peut changer quand il sera connu.</p>'
   +'<p>Le panachage achète chaque pièce là où elle est la moins chère : il paie un port par fournisseur'+(R.gConnue?', et il n\'est en vert que si toutes ses pièces sont de la même gamme.':'. Il n\'est jamais en vert tant que la gamme des articles n\'est pas connue.')+'</p>'
   +(R.gConnue?'':'<p class="v139-or">La gamme des articles n\'est pas encore renseignée dans la base : vérifiez que les pièces vont bien ensemble (fixation, marque) avant de commander.</p>')
+  +(R.lots?'<p class="v139-or">'+v139Pl(R.lots,'article est vendu','articles sont vendus')+' par lot (par exemple dès 24 pièces) : '+(R.lots>1?'leur':'son')+' prix ne vaut pas pour une quantité plus petite, '+(R.lots>1?'ils ne sont pas comptés':'il n\'est pas compté')+' ici. Le prix à l\'unité n\'est pas connu.</p>':'')
   +(R.autres?'<p>'+v139Pl(R.autres,'article vendu','articles vendus')+' au lot, au colis ou sans unité claire '+(R.autres>1?'ne sont':'n\'est')+' pas compté'+(R.autres>1?'s':'')+' ici : voyez-les dans « Un produit ».</p>':'')
   +R.coupes.map(c=>'<p class="v139-or">'+esc(c.nom)+' : '+c.lus+' articles lus sur '+c.total+'. Les autres ne sont pas comparés ici.</p>').join('')
   +'</div>';
